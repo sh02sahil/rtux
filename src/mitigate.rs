@@ -481,6 +481,29 @@ pub struct Mitigator {
     asked_at: Option<Instant>,
     /// When the last "memory is full" notice went out (see MEMORY_FULL_NOTICE_EVERY).
     noticed_at: Option<Instant>,
+    /// RTUX_NEVER_PAUSE: apps the user never wants paused.
+    never_pause: Vec<String>,
+}
+
+/// Apps the user said must never be paused (RTUX_NEVER_PAUSE, comma-separated,
+/// case-insensitive substrings of the app name or its cgroup). Pausing only: they
+/// stay eligible for the precipice, which asks before it closes anything.
+fn never_pause_from_env() -> Vec<String> {
+    parse_never_pause(std::env::var("RTUX_NEVER_PAUSE").ok().as_deref())
+}
+
+fn parse_never_pause(v: Option<&str>) -> Vec<String> {
+    v.unwrap_or("")
+        .split(',')
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn matches_never_pause(list: &[String], name: &str, path: &Path) -> bool {
+    let raw = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let name = name.to_lowercase();
+    list.iter().any(|w| raw.contains(w.as_str()) || name.contains(w.as_str()))
 }
 
 impl Mitigator {
@@ -497,6 +520,13 @@ impl Mitigator {
             precipice,
             asked_at: None,
             noticed_at: None,
+            never_pause: {
+                let l = never_pause_from_env();
+                if !l.is_empty() {
+                    eprintln!("never pausing: {}", l.join(", "));
+                }
+                l
+            },
             frozen: Vec::new(),
             thawed: HashMap::new(),
             last_thaw: None,
@@ -599,7 +629,7 @@ impl Mitigator {
             if mem < MIN_FREEZE_BYTES {
                 break; // sorted largest-first — nothing bigger remains
             }
-            if self.denied(&name, &path) {
+            if self.denied(&name, &path) || matches_never_pause(&self.never_pause, &name, &path) {
                 continue;
             }
             // Skip if already frozen, or nested under something we already froze.
@@ -1049,5 +1079,24 @@ impl Mitigator {
         if self.frozen.is_empty() {
             eprintln!("pressure cleared — every paused app resumed");
         }
+    }
+}
+
+#[cfg(test)]
+mod never_pause_tests {
+    use super::*;
+
+    #[test]
+    fn listed_apps_match_their_real_cgroups_and_nothing_else() {
+        let l = parse_never_pause(Some(" T3Code, com.anthropic.Claude ,figma,, "));
+        assert_eq!(l, ["t3code", "com.anthropic.claude", "figma"]);
+        let hit = |raw: &str| matches_never_pause(&l, "x", Path::new(raw));
+        assert!(hit("/a/app-com.t3tools.T3Code-16883.scope"));
+        assert!(hit("/a/app-t3code.slice/t3code-claude-8cbbd2ad.scope"));
+        assert!(hit("/a/app-gnome-com.anthropic.Claude-3138349.scope"));
+        assert!(hit(r"/a/app-vicinae-figma\x2dlinux\x2dnext-927572.scope"));
+        assert!(!hit("/a/app-gnome-zen-123.scope"));
+        assert!(!hit("/a/docker-479ad19.scope"));
+        assert!(parse_never_pause(None).is_empty());
     }
 }

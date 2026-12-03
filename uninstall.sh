@@ -35,6 +35,7 @@ systemctl disable --now rtux.service 2>/dev/null
 systemctl disable --now pressured.socket 2>/dev/null
 rm -f /etc/systemd/system/rtux.service
 rm -f /etc/systemd/system/rtux.service.d/50-precipice.conf
+rm -f /etc/systemd/system/rtux.service.d/60-never-pause.conf
 rmdir --ignore-fail-on-non-empty /etc/systemd/system/rtux.service.d 2>/dev/null || true
 rm -f /etc/systemd/system/pressured.socket
 rm -f /etc/systemd/system/pressured.socket.d/50-user-acl.conf

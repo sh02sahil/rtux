@@ -129,6 +129,16 @@ fi
 # What to do at the precipice (swap nearly full): kill the worst background hog
 # (the default), or ask first: open the app list and kill only if nobody acts
 # within the grace period. RTUX_PRECIPICE=ask|kill; unset leaves it as it is.
+# Apps never to pause (comma-separated name fragments), e.g.
+#   RTUX_NEVER_PAUSE=t3code,com.anthropic.claude,figma
+NEVER_PAUSE_DROPIN=/etc/systemd/system/rtux.service.d/60-never-pause.conf
+if [[ -n "${RTUX_NEVER_PAUSE:-}" ]]; then
+    [[ "$RTUX_NEVER_PAUSE" =~ ^[A-Za-z0-9._,-]+$ ]] || { echo "error: RTUX_NEVER_PAUSE takes letters, digits, . _ - and commas"; exit 1; }
+    install -d -m 0755 /etc/systemd/system/rtux.service.d
+    printf '[Service]\nEnvironment=RTUX_NEVER_PAUSE=%s\n' "$RTUX_NEVER_PAUSE" > "$NEVER_PAUSE_DROPIN"
+    echo "Never pausing: $RTUX_NEVER_PAUSE → $NEVER_PAUSE_DROPIN"
+fi
+
 PRECIPICE_DROPIN=/etc/systemd/system/rtux.service.d/50-precipice.conf
 case "${RTUX_PRECIPICE:-}" in
     ask)

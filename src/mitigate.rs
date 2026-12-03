@@ -384,6 +384,10 @@ const CLAUDE_SESSION_WARN_COUNT: usize = 4;
 /// runaway is still caught at the same speed as before.
 const FREEZE_SETTLE: Duration = Duration::from_secs(10);
 
+/// At most one "memory is full" notice per this long. Pauses come in bursts of
+/// short episodes (thousands a week), so per-episode would be a stream of toasts.
+const MEMORY_FULL_NOTICE_EVERY: Duration = Duration::from_secs(30 * 60);
+
 /// What to do at the precipice (swap past SWAP_HIGH_WATER), where rtux's last
 /// rung SIGKILLs the worst background hog.
 ///
@@ -475,6 +479,8 @@ pub struct Mitigator {
     precipice: PrecipicePolicy,
     /// When this episode's "choose apps to close" went out. Cleared by recover().
     asked_at: Option<Instant>,
+    /// When the last "memory is full" notice went out (see MEMORY_FULL_NOTICE_EVERY).
+    noticed_at: Option<Instant>,
 }
 
 impl Mitigator {
@@ -490,6 +496,7 @@ impl Mitigator {
         Self {
             precipice,
             asked_at: None,
+            noticed_at: None,
             frozen: Vec::new(),
             thawed: HashMap::new(),
             last_thaw: None,
@@ -746,6 +753,17 @@ impl Mitigator {
                         );
                     }
                     crate::events::record(format!("Paused {}", disp));
+                    // The one toast a pause earns: memory is full, here is what got
+                    // paused, click to choose what to close. Rate-limited, and it
+                    // never opens a window by itself (that would steal focus).
+                    if self.noticed_at.map_or(true, |t| now.duration_since(t) >= MEMORY_FULL_NOTICE_EVERY) {
+                        self.noticed_at = Some(now);
+                        notify::memory_full_notice(&format!(
+                            "rtux paused {} ({}) to keep the desktop responsive. It resumes when \
+                             memory frees up, or when you switch to it. Click to see what's using memory.",
+                            disp, sz
+                        ));
+                    }
                     self.frozen.push((path, disp, level));
                     self.last_freeze = Some(now);
                     return; // one freeze, then a settle window before the next

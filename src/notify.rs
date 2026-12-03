@@ -132,6 +132,56 @@ pub fn open_hud_session() {
     }
 }
 
+/// "Memory is full" notice with a click-to-open: the macOS-style heads-up,
+/// without the macOS-style window grabbing focus. Clicking opens the app list.
+///
+/// Runs as a transient unit of the user's manager (like open_hud_session), not as
+/// our child: notify-send waits for the click, possibly for a long time. The fixed
+/// unit name means a notice still waiting for an answer is never doubled.
+pub fn memory_full_notice(body: &str) {
+    eprintln!("[notify:normal] Memory is full — {}", body);
+    for mut cmd in session_commands("systemd-run", &memory_full_args(body)) {
+        let _ = cmd.stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    }
+}
+
+/// The body travels as `$1`, never inside the script text: it carries app names.
+fn memory_full_args(body: &str) -> Vec<String> {
+    // Python + Gio, not notify-send: libnotify 0.8.8 refuses actions on GNOME 50
+    // ("Actions are not supported") although the shell advertises them.
+    const SCRIPT: &str = r#"import os, sys
+from gi.repository import Gio, GLib
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+loop, tok = GLib.MainLoop(), {}
+nid = None
+def on(_c, _s, _p, _i, sig, args):
+    if args[0] != nid:
+        return
+    if sig == "ActivationToken":
+        tok["t"] = args[1]
+    elif sig == "ActionInvoked":
+        os.execve("/usr/local/bin/pressured-hud", ["pressured-hud"],
+                  dict(os.environ, XDG_ACTIVATION_TOKEN=tok.get("t", "")))
+    elif sig == "NotificationClosed":
+        loop.quit()
+bus.signal_subscribe(None, "org.freedesktop.Notifications", None,
+                     "/org/freedesktop/Notifications", None, 0, on)
+nid = bus.call_sync("org.freedesktop.Notifications", "/org/freedesktop/Notifications",
+    "org.freedesktop.Notifications", "Notify",
+    GLib.Variant("(susssasa{sv}i)", ("Memory", 0, "dialog-warning", "Memory is full",
+        sys.argv[1], ["default", "Show"],
+        {"desktop-entry": GLib.Variant("s", "dev.pressured.Hud")}, -1)),
+    GLib.VariantType("(u)"), 0, -1, None)[0]
+loop.run()"#;
+    [
+        "--user", "--quiet", "--collect", "--unit=rtux-memory-full",
+        "--property=RuntimeMaxSec=3600", "--", "/usr/bin/python3", "-I", "-c", SCRIPT, body,
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
 /// Like `notify_session`, but to one user only: for a problem that is theirs
 /// alone, such as their own session lacking the socket's group.
 pub fn notify_user(uid: u32, urgency: &str, summary: &str, body: &str) {
@@ -251,6 +301,15 @@ mod tests {
         assert_eq!(gvariant_str("it's"), r"'it\'s'");
         // A body starting with '[' must not be read as an array.
         assert_eq!(gvariant_str("[not an array]"), "'[not an array]'");
+    }
+
+    /// App names reach the shell only as $1, so a name with shell syntax stays text.
+    #[test]
+    fn memory_full_body_is_an_argument_not_script() {
+        let body = "rtux paused $(rm -rf ~) 'x'";
+        let args = memory_full_args(body);
+        assert_eq!(args.last().unwrap(), body);
+        assert!(!args.iter().rev().nth(1).unwrap().contains("rm -rf"));
     }
 
     /// The spec wants actions as a FLAT array alternating key and label, not pairs.
